@@ -120,6 +120,46 @@
     border-bottom:2px solid var(--green);
   }
 
+  .tiendas{
+    display:flex;
+    gap:6px;
+    overflow-x:auto;
+    margin-bottom:14px;
+    padding-bottom:2px;
+    -webkit-overflow-scrolling:touch;
+    scrollbar-width:none;
+  }
+  .tiendas::-webkit-scrollbar{display:none;}
+  .tiendas button{
+    flex:0 0 auto;
+    font-family:'Public Sans', sans-serif;
+    font-weight:600;
+    font-size:14px;
+    padding:7px 12px;
+    border-radius:999px;
+    border:1px solid var(--line);
+    background:var(--paper-card);
+    color:var(--ink-soft);
+    cursor:pointer;
+    white-space:nowrap;
+  }
+  .tiendas button.active{
+    background:var(--green);
+    border-color:var(--green);
+    color:#fff;
+  }
+  .tiendas .count{
+    display:inline-block;
+    min-width:18px;
+    margin-left:4px;
+    padding:0 5px;
+    border-radius:999px;
+    font-size:12px;
+    background:var(--line);
+    color:var(--ink);
+  }
+  .tiendas button.active .count{background:rgba(255,255,255,.25); color:#fff;}
+
   section.view{display:none; padding-top:18px;}
   section.view.active{display:block;}
 
@@ -397,6 +437,7 @@
   </section>
 
   <section class="view" id="view-lista">
+    <div class="tiendas" id="tiendaTabs"></div>
     <div class="toolbar">
       <input type="text" id="listaSearch" placeholder="Buscar producto...">
       <select id="catFilterLista"><option value="">Todas las categorías</option></select>
@@ -584,9 +625,40 @@ function categorias(){
   return Array.from(cats).sort();
 }
 
+// ---------- Listas por comercio ----------
+// Cada categoría va a un comercio según palabras clave (sin tildes ni mayúsculas).
+// Lo que no matchea ninguna va al súper.
+const TIENDAS = [
+  { id:'super',      label:'🛒 Súper',      emoji:'🛒', keywords:[] },
+  { id:'carniceria', label:'🥩 Carnicería', emoji:'🥩', keywords:['carne','carniceria','pollo','cerdo','vacuna','achura'] },
+  { id:'verduleria', label:'🥬 Verdulería', emoji:'🥬', keywords:['fruta','verdura','verduleria','hortaliza'] },
+  { id:'fiambreria', label:'🧀 Fiambrería', emoji:'🧀', keywords:['fiambre','fiambreria','embutido'] },
+];
+let tiendaActual = localStorage.getItem('tiendaActual') || 'super';
+if(!TIENDAS.some(t => t.id === tiendaActual)) tiendaActual = 'super';
+
+function sinTildes(str){
+  return String(str || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+function tiendaDe(categoria){
+  const cat = sinTildes(categoria);
+  const t = TIENDAS.find(t => t.keywords.some(k => cat.includes(k)));
+  return t ? t.id : 'super';
+}
+function listaDeTienda(tiendaId){
+  return STATE.lista.filter(i => tiendaDe(i.categoria) === tiendaId);
+}
+
+function renderTiendaTabs(){
+  $('#tiendaTabs').innerHTML = TIENDAS.map(t => {
+    const pend = listaDeTienda(t.id).filter(i => !i.comprado).length;
+    return `<button data-tienda="${t.id}" class="${t.id === tiendaActual ? 'active' : ''}">${t.label}${pend ? `<span class="count">${pend}</span>` : ''}</button>`;
+  }).join('');
+}
+
 function categoriasLista(){
   const cats = new Set();
-  STATE.lista.forEach(i => cats.add(i.categoria || 'Sin categoría'));
+  listaDeTienda(tiendaActual).forEach(i => cats.add(i.categoria || 'Sin categoría'));
   return Array.from(cats).sort();
 }
 
@@ -699,14 +771,21 @@ function renderLista(){
   const container = $('#listaList');
   const search = $('#listaSearch').value.trim().toLowerCase();
   const filter = $('#catFilterLista').value;
-  const filtered = STATE.lista
-    .filter(i => !filter || i.categoria === filter)
+  renderTiendaTabs();
+  const deTienda = listaDeTienda(tiendaActual);
+  const filtered = deTienda
+    .filter(i => !filter || (i.categoria || 'Sin categoría') === filter)
     .filter(i => !search || i.producto.toLowerCase().includes(search));
   const pendientes = filtered.filter(i => !i.comprado);
   const comprados = filtered.filter(i => i.comprado);
 
   if(STATE.lista.length === 0){
     container.innerHTML = `<div class="receipt tear"><div class="empty"><span class="icon">🧾</span>Tu lista está vacía.<br>Agregá algo manual o generá sugerencias desde el stock.</div></div>`;
+    return;
+  }
+  if(deTienda.length === 0){
+    const t = TIENDAS.find(t => t.id === tiendaActual);
+    container.innerHTML = `<div class="receipt tear"><div class="empty"><span class="icon">${t.emoji}</span>No hay nada para comprar en ${escapeHtml(t.label.replace(t.emoji, '').trim())}.</div></div>`;
     return;
   }
   if(filtered.length === 0){
@@ -759,6 +838,15 @@ $('#catFilter').addEventListener('change', renderStock);
 $('#stockSearch').addEventListener('input', renderStock);
 $('#listaSearch').addEventListener('input', renderLista);
 $('#catFilterLista').addEventListener('change', renderLista);
+$('#tiendaTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-tienda]');
+  if(!btn || btn.dataset.tienda === tiendaActual) return;
+  tiendaActual = btn.dataset.tienda;
+  localStorage.setItem('tiendaActual', tiendaActual);
+  $('#catFilterLista').value = '';
+  renderCatOptions();
+  renderLista();
+});
 
 // ---------- Stock actions ----------
 $('#stockList').addEventListener('click', async (e) => {
@@ -876,8 +964,9 @@ $('#listaList').addEventListener('click', async (e) => {
 });
 
 function textoListaCompartible(){
-  const pendientes = STATE.lista.filter(i => !i.comprado);
-  let texto = '¿Qué hay en casa? — Lista de compras\n';
+  const pendientes = listaDeTienda(tiendaActual).filter(i => !i.comprado);
+  const t = TIENDAS.find(t => t.id === tiendaActual);
+  let texto = `¿Qué hay en casa? — ${t.label}\n`;
   const grouped = groupBy(pendientes, 'categoria');
   Object.keys(grouped).sort().forEach(cat => {
     texto += `\n${cat.toUpperCase()}\n`;
@@ -889,8 +978,8 @@ function textoListaCompartible(){
 }
 
 $('#btnShare').addEventListener('click', async () => {
-  const pendientes = STATE.lista.filter(i => !i.comprado);
-  if(pendientes.length === 0){ toast('No hay items pendientes para compartir', true); return; }
+  const pendientes = listaDeTienda(tiendaActual).filter(i => !i.comprado);
+  if(pendientes.length === 0){ toast('No hay items pendientes en esta lista', true); return; }
   const texto = textoListaCompartible();
   if(navigator.share){
     try{
